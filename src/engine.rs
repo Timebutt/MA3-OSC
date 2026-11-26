@@ -55,6 +55,9 @@ const TIMECODE_LONG_PRESS: Duration = Duration::from_millis(500);
 const RELOAD_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// MA global variable the plugin watches for an executor that completes the command line.
 const CMDLINE_TARGET_VAR: &str = "ma3OscTarget";
+/// MA global variable with the QuicKey names the mappings use ("ASSIGN,EDIT");
+/// the plugin creates the missing ones, each doing the key of the same name.
+const QUICKEYS_VAR: &str = "ma3OscQuickeys";
 
 /// How long after a motor command the fader may still be travelling. Surfaces
 /// without touch sensing (X-Touch Compact) report their position while the
@@ -142,6 +145,9 @@ pub struct Engine {
     tc_selected: u8,
     tc_slots: HashMap<u8, Slot>,
     tc_press_deadline: Option<(Instant, u8)>,
+    /// Local time of day (h, m, s) shown on the 7-segment display while no timecode slot is selected.
+    wall_clock: Box<dyn Fn() -> (u8, u8, u8)>,
+    clock_shown: Option<(u8, u8, u8)>,
     heartbeat_seen: bool,
     last_from_ma: Option<Instant>,
     ma_lost: bool,
@@ -149,6 +155,8 @@ pub struct Engine {
     last_refresh: Instant,
     /// MA's command line holds a command waiting for its destination (reported by the plugin).
     cmdline_pending: bool,
+    /// Value for QUICKEYS_VAR, empty when no mapping uses QuicKeys that could be keys.
+    quickeys: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,13 +197,17 @@ impl Engine {
             tc_selected: 0,
             tc_slots: HashMap::new(),
             tc_press_deadline: None,
+            wall_clock: Box::new(local_time),
+            clock_shown: None,
             heartbeat_seen: false,
             last_from_ma: None,
             ma_lost: false,
             last_reload_request: None,
             last_refresh: now,
             cmdline_pending: false,
+            quickeys: String::new(),
         };
+        e.quickeys = quickey_names(e.devices.iter().map(|d| &d.map));
         for d in 0..e.devices.len() {
             let dev = &mut e.devices[d];
             for (cc, r) in &dev.map.relative {
@@ -288,6 +300,7 @@ impl Engine {
             }
             self.send_cmd(sink, &format!("Off Timecodeslot {slot_no}"));
         }
+        self.clock_show(&mut outs);
 
         if self.heartbeat_seen
             && !self.ma_lost
@@ -522,13 +535,11 @@ impl Engine {
         match &a.local {
             Some(Local::EncoderFine) => {
                 self.encoder_fine = !self.encoder_fine;
-                let led = if self.encoder_fine { Led::On } else { Led::Off };
-                self.led(d, note, 1, led, None, &mut outs[d]);
+                self.attribute_leds(outs);
             }
             Some(Local::EncoderRough) => {
                 self.encoder_rough = !self.encoder_rough;
-                let led = if self.encoder_rough { Led::On } else { Led::Off };
-                self.led(d, note, 1, led, None, &mut outs[d]);
+                self.attribute_leds(outs);
             }
             Some(Local::Attribute(attr)) => {
                 self.current_attribute = attr.clone();
@@ -835,17 +846,50 @@ impl Engine {
             }
             dev.surface.set(OutKey::Cc { ch: 1, cc: xtouch::segment_cc(1) }, OutVal::U7(sel), &mut outs[d]);
         }
+        self.clock_shown = None;
+        self.clock_show(outs);
+    }
+
+    /// With timecode slot 0 selected, the display shows the local time as `HH.MM.SS`
+    /// in the hours, minutes and seconds fields.
+    fn clock_show(&mut self, outs: &mut [Vec<Vec<u8>>]) {
+        if self.tc_selected != 0 || !self.devices.iter().any(|d| d.map.mc_mode && d.map.timecode_display) {
+            return;
+        }
+        let now = (self.wall_clock)();
+        if self.clock_shown == Some(now) {
+            return;
+        }
+        self.clock_shown = Some(now);
+        let (h, m, s) = now;
+        let text = format!("{h:02}{m:02}{s:02}");
+        for (d, dev) in self.devices.iter_mut().enumerate() {
+            if !dev.map.mc_mode || !dev.map.timecode_display {
+                continue;
+            }
+            for (i, b) in text.bytes().enumerate() {
+                let seg = 3 + i as u8;
+                let dot = if seg == 4 || seg == 6 { xtouch::SEGMENT_DOT } else { 0 };
+                dev.surface.set(OutKey::Cc { ch: 1, cc: xtouch::segment_cc(seg) }, OutVal::U7((b & 0x3F) | dot), &mut outs[d]);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ helpers
 
+    /// LEDs of the attribute-select and fine/rough buttons on every surface, so a mode
+    /// shows on all buttons bound to it, whichever button or surface changed it.
     fn attribute_leds(&mut self, outs: &mut [Vec<Vec<u8>>]) {
         for d in 0..self.devices.len() {
             let hits: Vec<(u8, bool)> = self.devices[d]
                 .map
                 .notes
                 .iter()
-                .filter_map(|(n, a)| a.attribute.as_ref().map(|at| (*n, at.eq_ignore_ascii_case(&self.current_attribute))))
+                .filter_map(|(n, a)| match &a.local {
+                    Some(Local::EncoderFine) => Some((*n, self.encoder_fine)),
+                    Some(Local::EncoderRough) => Some((*n, self.encoder_rough)),
+                    _ => a.attribute.as_ref().map(|at| (*n, at.eq_ignore_ascii_case(&self.current_attribute))),
+                })
                 .collect();
             for (note, on) in hits {
                 self.led(d, note, 1, if on { Led::On } else { Led::Off }, None, &mut outs[d]);
@@ -895,6 +939,10 @@ impl Engine {
             return;
         }
         self.last_reload_request = Some(now);
+        if !self.quickeys.is_empty() {
+            // Only letters, digits, "_" and ",": safe inside the quotes.
+            self.send_cmd(sink, &format!("SetGlobalVariable \"{QUICKEYS_VAR}\" \"{}\"", self.quickeys));
+        }
         self.send_cmd(sink, "Lua 'SetVar(GlobalVars(), \"forceReload\", true)'");
     }
 
@@ -938,6 +986,12 @@ fn split_trailing_number(s: &str) -> (&str, Option<u16>) {
     (&s[..idx], s[idx..].parse().ok())
 }
 
+fn local_time() -> (u8, u8, u8) {
+    use chrono::Timelike;
+    let t = chrono::Local::now();
+    (t.hour() as u8, t.minute() as u8, t.second() as u8)
+}
+
 fn pad_start(s: &str, n: usize) -> String {
     let p = format!("{s:0>n$}");
     p[p.len() - n..].to_string()
@@ -968,6 +1022,19 @@ fn arg_str(a: &OscType) -> Option<String> {
         OscType::Float(f) => Some(f.to_string()),
         _ => None,
     }
+}
+
+/// QuicKey names used by the mappings that can be grandMA3 key names
+/// (letters, digits, "_"), in capitals, sorted and joined with ",". Others
+/// ("EditRecipe Programmer") are QuicKeys the user makes by hand.
+fn quickey_names<'a>(maps: impl Iterator<Item = &'a crate::mapping::DeviceMapping>) -> String {
+    let names: std::collections::BTreeSet<String> = maps
+        .flat_map(|m| m.notes.values())
+        .filter_map(|n| n.quickey.as_deref())
+        .filter(|q| !q.is_empty() && q.len() <= 32 && q.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .map(str::to_ascii_uppercase)
+        .collect();
+    names.into_iter().collect::<Vec<_>>().join(",")
 }
 
 #[cfg(test)]
@@ -1268,6 +1335,21 @@ mod tests {
     }
 
     #[test]
+    fn plugin_learns_which_quickeys_to_create() {
+        let maps = [mapping("xTouch1.json")];
+        let names = quickey_names(maps.iter());
+        assert!(names.starts_with("ASSIGN,CHANNEL,CUE,DELETE,EDIT,"), "{names}");
+        let mut m = mapping("xTouch1.json");
+        m.notes.get_mut(&70).unwrap().quickey = Some("EditRecipe Programmer".into());
+        assert!(!quickey_names([m].iter()).contains("EDITRECIPE"));
+
+        let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
+        r.osc.clear();
+        e.request_reload(&mut r, t0 + Duration::from_secs(10));
+        assert_eq!(r.osc[0], ("/cmd".to_string(), vec![s(&format!("SetGlobalVariable \"ma3OscQuickeys\" \"{names}\""))]));
+    }
+
+    #[test]
     fn desk_lock_blocks_input() {
         let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
         e.osc_in("/status/deskLocked", &[OscType::Bool(true)], &mut r, t0);
@@ -1312,6 +1394,29 @@ mod tests {
     }
 
     #[test]
+    fn jog_wheel_modes() {
+        let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
+        let led = |note: u8, vel: u8| (0, MidiMsg::Note { ch: 1, note, vel }.encode());
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 85, vel: 127 }.encode(), &mut r, t0); // Nudge = tilt
+        assert!(r.midi.contains(&led(85, 127)) && r.midi.contains(&led(90, 0)));
+        e.midi_in(0, &MidiMsg::Cc { ch: 1, cc: 60, val: 1 }.encode(), &mut r, t0);
+        assert_eq!(r.osc.last().unwrap().1, vec![s("Attribute tilt at + 1")]);
+
+        r.midi.clear();
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 101, vel: 127 }.encode(), &mut r, t0); // Scrub = fine
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 101, vel: 0 }.encode(), &mut r, t0); // release: no toggle
+        assert!(r.midi.contains(&led(101, 127)) && r.midi.contains(&led(48, 127)), "every fine button lights");
+        e.midi_in(0, &MidiMsg::Cc { ch: 1, cc: 60, val: 65 }.encode(), &mut r, t0);
+        assert_eq!(r.osc.last().unwrap().1, vec![s("Attribute tilt at - 0.1")]);
+
+        r.midi.clear();
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 48, vel: 127 }.encode(), &mut r, t0); // other fine button: off
+        assert!(r.midi.contains(&led(101, 0)) && r.midi.contains(&led(48, 0)));
+        e.midi_in(0, &MidiMsg::Cc { ch: 1, cc: 60, val: 1 }.encode(), &mut r, t0);
+        assert_eq!(r.osc.last().unwrap().1, vec![s("Attribute tilt at + 1")]);
+    }
+
+    #[test]
     fn timecode_play_pause_on_empty_slot_does_not_crash() {
         let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
         e.midi_in(0, &MidiMsg::Note { ch: 1, note: 52, vel: 127 }.encode(), &mut r, t0); // select slot 1
@@ -1339,6 +1444,48 @@ mod tests {
         let digit = |seg: u8| segs.get(&xtouch::segment_cc(seg)).map(|v| *v as char);
         let shown: String = (2..=10).map(|s| digit(s).unwrap_or('_')).collect();
         assert_eq!(shown, "001020315");
+    }
+
+    #[test]
+    fn clock_shows_while_no_timecode_slot_is_selected() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
+        let time = Rc::new(Cell::new((9u8, 5u8, 7u8)));
+        let t = time.clone();
+        e.wall_clock = Box::new(move || t.get());
+        let segs = |r: &Rec| -> HashMap<u8, u8> {
+            r.midi
+                .iter()
+                .filter_map(|(_, b)| match MidiMsg::parse(b) {
+                    Some(MidiMsg::Cc { cc, val, .. }) => Some((cc, val)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let shown = |segs: &HashMap<u8, u8>| -> Vec<u8> { (3..=8).map(|s| segs.get(&xtouch::segment_cc(s)).copied().unwrap_or(0)).collect() };
+
+        e.tick(&mut r, t0);
+        assert_eq!(shown(&segs(&r)), vec![0x30, 0x39 | 0x40, 0x30, 0x35 | 0x40, 0x30, 0x37], "09.05.07");
+
+        r.midi.clear();
+        e.tick(&mut r, t0);
+        assert!(segs(&r).is_empty(), "same second: nothing resent");
+
+        time.set((9, 5, 8));
+        e.tick(&mut r, t0);
+        assert_eq!(segs(&r), HashMap::from([(xtouch::segment_cc(8), 0x38)]), "only the changed digit");
+
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 52, vel: 127 }.encode(), &mut r, t0); // select slot 1
+        r.midi.clear();
+        time.set((9, 5, 9));
+        e.tick(&mut r, t0);
+        assert!(segs(&r).is_empty(), "timecode slot selected: clock hidden");
+
+        for _ in 0..8 {
+            e.midi_in(0, &MidiMsg::Note { ch: 1, note: 52, vel: 127 }.encode(), &mut r, t0); // back round to slot 0
+        }
+        assert_eq!(shown(&segs(&r)), vec![0x30, 0x39 | 0x40, 0x30, 0x35 | 0x40, 0x30, 0x39]);
     }
 
     #[test]

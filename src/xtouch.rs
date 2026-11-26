@@ -125,6 +125,9 @@ pub fn segment_cc(segment: u8) -> u8 {
     75 - segment
 }
 
+/// Added to a 7-segment character value, lights the decimal point after it.
+pub const SEGMENT_DOT: u8 = 0x40;
+
 #[cfg(test)]
 mod tests {
     use super::*;

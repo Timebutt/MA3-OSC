@@ -24,6 +24,8 @@
 --  * reports the command line, and finishes a waiting command ("Assign Sequence 5")
 --    when an executor button on the surface is pressed, like a console's executor key
 --  * answers read-only requests from MA3-OSC's agent interface (MCP)
+--  * Assign/Copy/Move/Clone from one surface executor to another
+--  * creates the QuicKeys the surface mappings use (ASSIGN, EDIT, ...) if they are missing
 
 -- OSC line in Menu > In & Out > OSC that points to MA3-OSC. To use another
 -- line without editing this file: SetGlobalVariable "ma3OscEntry" 3
@@ -64,6 +66,13 @@ local TARGET_VAR = "ma3OscTarget"
 -- ("Store Page 1.201", "Edit Page 1.201", "Store Cue 5 Page 1.201").
 local AT_KEYWORDS = { "assign", "copy", "move", "clone" }
 local oldCmdline = nil
+-- First executor of "Assign" + executor + executor: { text = <command line>, target = "Page 1.201" }.
+local pendingSource = nil
+
+-- MA3-OSC sets this global variable to the QuicKey names its mappings use
+-- ("ASSIGN,EDIT"). Missing ones are created, each doing the key of its name.
+local QUICKEYS_VAR = "ma3OscQuickeys"
+local doneQuickeys = nil
 local clearMethod = nil
 local clearFailed = false
 
@@ -200,23 +209,38 @@ local function cmdlineText(cmdline)
     return ""
 end
 
--- The waiting command with the executor as its destination.
-local function completeCommand(text, target)
-    text = string.gsub(text, "%s+$", "")
+-- Lower-case words of a command, without options like /Merge.
+local function commandWords(text)
     local words = {}
     for w in string.gmatch(text, "%S+") do
-        if string.sub(w, 1, 1) ~= "/" then -- skip options like /Merge
+        if string.sub(w, 1, 1) ~= "/" then
             words[#words + 1] = string.lower(w)
         end
     end
-    local needsAt = false
-    if #words >= 2 and words[#words] ~= "at" and #words[1] >= 2 then
-        for _, k in ipairs(AT_KEYWORDS) do
-            if string.sub(k, 1, #words[1]) == words[1] then -- "As" is short for Assign
-                needsAt = true
-            end
+    return words
+end
+
+local function isAtKeyword(word)
+    if #word < 2 then
+        return false
+    end
+    for _, k in ipairs(AT_KEYWORDS) do
+        if string.sub(k, 1, #word) == word then -- "As" is short for Assign
+            return true
         end
     end
+    return false
+end
+
+-- The waiting command with the executor as its destination. With a source
+-- (first executor of "Assign" + executor + executor) it goes before "At".
+local function completeCommand(text, target, source)
+    text = string.gsub(text, "%s+$", "")
+    if source then
+        return text .. " " .. source .. " At " .. target
+    end
+    local words = commandWords(text)
+    local needsAt = #words >= 2 and words[#words] ~= "at" and isAtKeyword(words[1])
     return text .. (needsAt and " At " or " ") .. target
 end
 
@@ -255,11 +279,21 @@ local function handleCmdline(forceReload)
         cmdline = nil
     end
     local text = cmdline and cmdlineText(cmdline) or ""
+    if pendingSource and pendingSource.text ~= text then
+        pendingSource = nil -- the command line changed (Esc, typing): start over
+    end
     local target = GetVar(GlobalVars(), TARGET_VAR)
     if target ~= nil and target ~= "" then
         SetVar(GlobalVars(), TARGET_VAR, "")
-        if text ~= "" then
-            local command = completeCommand(text, tostring(target))
+        target = tostring(target)
+        local words = commandWords(text)
+        if #words == 1 and isAtKeyword(words[1]) and pendingSource == nil then
+            -- "Assign" alone: this executor is the source, the next one the destination.
+            pendingSource = { text = text, target = target }
+            Printf("MA3-OSC plugin: " .. string.gsub(text, "%s+$", "") .. " " .. target .. ", press the destination executor")
+        elseif text ~= "" then
+            local command = completeCommand(text, target, pendingSource and pendingSource.target)
+            pendingSource = nil
             Printf("MA3-OSC plugin: " .. command)
             local result = Cmd(command)
             if not cmdOk(result) then
@@ -272,6 +306,53 @@ local function handleCmdline(forceReload)
     if text ~= oldCmdline or forceReload then
         oldCmdline = text
         send("/cmdline", "s", clean(text))
+    end
+end
+
+-- Create the QuicKeys MA3-OSC's mappings use, if they are missing: name and
+-- Code both the key name ("EDIT"). A name MA doesn't accept as a key is removed
+-- again: such QuicKeys (e.g. "EditRecipe Programmer") are made by hand.
+local function quickeyExists(name)
+    local ok, list = pcall(ObjectList, 'Quickey "' .. name .. '"')
+    return ok and type(list) == "table" and #list > 0
+end
+
+local function ensureQuickeys(value)
+    if type(ObjectList) ~= "function" then
+        Printf("MA3-OSC plugin: can't check QuicKeys on this MA3 version; create them by hand (Name and Code: " .. value .. ")")
+        return
+    end
+    local created, notKeys, failed = {}, {}, {}
+    for name in string.gmatch(value, "[%w_]+") do
+        if not quickeyExists(name) then
+            local q = 'Quickey "' .. name .. '"'
+            if not cmdOk(Cmd("Store " .. q)) or not quickeyExists(name) then
+                failed[#failed + 1] = name
+            elseif cmdOk(Cmd("Set " .. q .. ' Property "Code" "' .. name .. '"')) then
+                created[#created + 1] = name
+            else
+                Cmd("Delete " .. q .. " /NoConfirm")
+                notKeys[#notKeys + 1] = name
+            end
+        end
+    end
+    if #created > 0 then
+        Printf("MA3-OSC plugin: created QuicKeys " .. table.concat(created, ", "))
+    end
+    if #notKeys > 0 then
+        Printf("MA3-OSC plugin: " .. table.concat(notKeys, ", ") .. " are not grandMA3 keys; create those QuicKeys by hand")
+    end
+    if #failed > 0 then
+        Printf("MA3-OSC plugin: could not create QuicKeys " .. table.concat(failed, ", ") ..
+            "; create them by hand with Name and Code set to the key name")
+    end
+end
+
+local function handleQuickeys()
+    local value = GetVar(GlobalVars(), QUICKEYS_VAR)
+    if value ~= nil and value ~= "" and value ~= doneQuickeys then
+        doneQuickeys = value
+        ensureQuickeys(tostring(value))
     end
 end
 
@@ -749,6 +830,7 @@ local function main()
         end
 
         handleCmdline(forceReload)
+        handleQuickeys()
         handleRpc()
 
         local pageObj = CurrentExecPage()

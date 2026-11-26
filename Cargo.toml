@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.104"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 midir = "0.10"
 rosc = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }

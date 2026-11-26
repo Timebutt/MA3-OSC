@@ -382,31 +382,31 @@
         },
         "84": {
             "local": "attribute",
-            "attribute": "dimmer"
+            "attribute": "pan"
         },
         "85": {
             "local": "attribute",
-            "attribute": "pan"
+            "attribute": "tilt"
         },
         "86": {
             "local": "attribute",
-            "attribute": "tilt"
+            "attribute": "Zoom"
         },
         "87": {
             "local": "attribute",
-            "attribute": "ColorRGB_R"
+            "attribute": "Focus1"
         },
         "88": {
             "local": "attribute",
-            "attribute": "ColorRGB_G"
+            "attribute": "Gobo1"
         },
         "89": {
             "local": "attribute",
-            "attribute": "ColorRGB_B"
+            "attribute": "Gobo1_Pos"
         },
         "90": {
             "local": "attribute",
-            "attribute": "Zoom"
+            "attribute": "dimmer"
         },
         "91": {
             "cmd": "Go-",
@@ -446,6 +446,10 @@
         },
         "100": {
             "cmd": "Set",
+            "minValue": 100
+        },
+        "101": {
+            "local": "encoderFine",
             "minValue": 100
         }
     },

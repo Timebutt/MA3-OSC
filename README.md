@@ -14,7 +14,8 @@ the same mapping files, so existing pam-OSC setups keep working.
 - **Faders, encoders, buttons → MA.** Surface input becomes executor, command and attribute
   OSC messages for MA.
 - **MA → surface.** Motor faders, button LEDs, encoder rings, scribble strips (names and
-  colors) and the timecode display follow the show.
+  colors) and the timecode display follow the show. With no timecode slot selected, the
+  timecode display shows the current time.
 - **Runs in the tray.** It runs as a menu-bar or tray icon with a live status for MA and each
   surface, a message monitor, and an option to start at login.
 - **Plug and play.** Surfaces can be plugged in, unplugged or power-cycled at any time, and

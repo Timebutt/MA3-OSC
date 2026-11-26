@@ -217,6 +217,74 @@ fn reports_command_line_and_completes_it_with_the_pressed_executor() {
 }
 
 #[test]
+fn assign_from_one_executor_to_another() {
+    let lua = setup();
+    lua.load(
+        r#"
+        cmdline = { CMDTEXT = "Assign " }
+        function cmdline:ClearCmd() self.CMDTEXT = "" end
+        function CmdObj() return cmdline end
+        step(1)
+        vars.ma3OscTarget = "Page 1.201"; sent = {}; step(1)
+    "#,
+    )
+    .exec()
+    .unwrap();
+    assert!(sent(&lua).is_empty(), "first executor is the source: {:?}", sent(&lua));
+    assert!(check(&lua, r#"cmdline.CMDTEXT == "Assign ""#));
+    lua.load(r#"vars.ma3OscTarget = "Page 1.202"; step(1)"#).exec().unwrap();
+    assert!(check(&lua, r#"has("Assign Page 1.201 At Page 1.202") and cmdline.CMDTEXT == """#), "{:?}", sent(&lua));
+
+    // A changed command line forgets the source.
+    lua.load(
+        r#"
+        cmdline.CMDTEXT = "Move"; step(1); vars.ma3OscTarget = "Page 1.201"; step(1)
+        cmdline.CMDTEXT = ""; step(1); cmdline.CMDTEXT = "Move"; step(1)
+        vars.ma3OscTarget = "Page 1.203"; sent = {}; step(1)
+    "#,
+    )
+    .exec()
+    .unwrap();
+    assert!(sent(&lua).is_empty(), "{:?}", sent(&lua));
+}
+
+#[test]
+fn missing_quickeys_are_created_once() {
+    let lua = setup();
+    lua.load(
+        r#"
+        quickeys = { ASSIGN = { CODE = "ASSIGN" } }
+        function ObjectList(addr)
+            local name = string.match(addr, '^Quickey "(.*)"$')
+            return quickeys[name] and { quickeys[name] } or {}
+        end
+        local cmd = Cmd
+        function Cmd(s)
+            cmd(s)
+            local name = string.match(s, '^Store Quickey "(.*)"$')
+            if name then quickeys[name] = {} return "OK" end
+            name = string.match(s, '^Set Quickey "(.*)" Property "Code"')
+            if name then return name == "FULL" and "Illegal value" or "OK" end
+            name = string.match(s, '^Delete Quickey "(.*)" /NoConfirm$')
+            if name then quickeys[name] = nil end
+            return "OK"
+        end
+        vars.ma3OscQuickeys = "ASSIGN,EDIT,FULL"; step(1)
+    "#,
+    )
+    .exec()
+    .unwrap();
+    assert!(check(&lua, r#"not has('Store Quickey "ASSIGN"') and has('Store Quickey "EDIT"')"#), "{:?}", sent(&lua));
+    assert!(check(&lua, r#"quickeys.EDIT ~= nil and quickeys.FULL == nil"#));
+    let printed: Vec<String> = lua.load("return printed").eval().unwrap();
+    assert!(printed.iter().any(|p| p.contains("created QuicKeys EDIT")), "{printed:?}");
+    assert!(printed.iter().any(|p| p.contains("FULL are not grandMA3 keys")), "{printed:?}");
+
+    lua.load(r#"sent = {}; step(3)"#).exec().unwrap();
+    assert!(check(&lua, r#"not has('Store Quickey "FULL"')"#), "only once per list: {:?}", sent(&lua));
+}
+
+#[test]
 fn unclearable_command_line_is_explained_once() {
     let lua = setup();
     lua.load(

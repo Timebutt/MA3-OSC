@@ -83,6 +83,20 @@ executor. An OSC key message (`/Page1/Key201`) only fires the executor, so MA3-O
    (`Store Page 1.201`, `Edit Page 1.201`, `Store Cue 5 Page 1.201`). The finished command
    is printed in the System Monitor.
 
+`Assign`, `Copy`, `Move` or `Clone` alone in the command line (for example from a surface
+QuicKey) takes two executor buttons: the first is the source, the second the destination
+(`Assign Page 1.201 At Page 1.202`). Changing the command line in between starts over.
+
+### QuicKeys
+
+Buttons with `quickey` send `Go+ Quickey "<name>"`, which presses that console key on MA's
+command line (`"quickey": "Assign"` puts `Assign` there). The QuicKey must exist in the
+show. MA3-OSC sends the plugin the QuicKey names its mappings use, and the plugin creates
+the missing ones with Name and Code set to the name in capitals (`EDIT`). If MA doesn't
+accept the name as a key, the plugin removes that QuicKey again and says so in the System
+Monitor; make those (e.g. `EditRecipe Programmer`) by hand. Names with spaces or symbols
+are never created.
+
 With an empty command line, buttons work as before. To make a button always fire its
 executor, add `"ignoreCmdline": true` to it in the mapping. This needs the MA3-OSC plugin:
 with the old pam-OSC plugin the command line is never reported and nothing changes.
@@ -91,6 +105,20 @@ The old pam-OSC plugin also works with MA3-OSC, but without the link check.
 
 To watch more executors, edit the `watch(...)` lines at the top of `plugin/ma3-osc.lua`.
 Then run `python3 plugin/make_xml.py` and re-import the XML.
+
+### Jog wheel attribute modes (X-Touch)
+
+With `mappings/xTouch1.json`, the jog wheel changes one attribute of the selected fixtures.
+The buttons above the transport pick the attribute. The lit button shows the active mode:
+
+| Button | Marker | Nudge | Cycle | Drop | Replace | Click | Solo |
+|---|---|---|---|---|---|---|---|
+| Attribute | Pan | Tilt | Zoom | Focus1 | Gobo1 | Gobo1_Pos (gobo rotation) | Dimmer |
+
+Dimmer is selected at start. Each jog step sends `Attribute <name> at + 1` (or `- 1`).
+**Scrub** toggles fine mode: steps become 0.1, and Scrub stays lit while it is on. The
+channel-left button (note 48) toggles the same fine mode. To use other attributes, change
+the `attribute` values of notes 84–90 in the mapping.
 
 ## Running
 
@@ -293,8 +321,11 @@ again before relying on them with another MA version.
 
 - **surface**: `x-touch`, `x-touch-extender` or `midi` (Compact, APC mini, Launchpad, …).
 - **buttons** take one of `exec`, `cmd` or `quickey`.
+  - `quickey` presses a console key through a QuicKey (`Go+ Quickey "Edit"`). The plugin
+    creates missing QuicKeys; see [QuicKeys](#quickeys).
   - **action** can be `encoderFine`, `encoderRough`, `selectAttribute`, `timecodeSelect` or
-    `timecodePlayPause`.
+    `timecodePlayPause`. `timecodeSelect` cycles slots 0–8; slot 0 shows the computer's
+    local time (`HH.MM.SS`) on the 7-segment display.
   - `minVelocity: 101` reacts to the press only.
   - `fixedLed` sets an LED value that ignores MA.
   - `feedback: {"on": 127, "off": 0}` sets the LED values for this button.
