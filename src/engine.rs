@@ -347,7 +347,9 @@ impl Engine {
                     let key = OutKey::Pitch { ch };
                     if !self.motor_echo(d, key, v, now) && self.fader_passes(d, key, v) {
                         let until = now + self.cfg.echo_guard;
-                        self.devices[d].surface.local_change(key, OutVal::U14(val), until);
+                        // record at feedback resolution (v * 129): MA confirming this
+                        // position must not count as a change and wake the motor
+                        self.devices[d].surface.local_change(key, OutVal::U14(v as u16 * 129), until);
                         self.send_fader(sink, exec, v as i32);
                     }
                 }
@@ -1203,6 +1205,20 @@ mod tests {
         e.midi_in(0, &MidiMsg::Note { ch: 1, note: 104, vel: 0 }.encode(), &mut r, t1);
         e.tick(&mut r, t1 + Duration::from_millis(350));
         assert_eq!(r.midi, vec![(0, MidiMsg::Pitch { ch: 1, val: 0 }.encode())]);
+    }
+
+    #[test]
+    fn ma_confirming_hand_position_does_not_move_motor() {
+        // X-Touch reports 16380 at the end stop; MA echoes 100% = 127 = 16383.
+        // That echo must not drive the motor (it settles below the end stop).
+        let (mut e, mut r, t0) = setup(vec![mapping("xTouch1.json")]);
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 104, vel: 127 }.encode(), &mut r, t0);
+        e.midi_in(0, &MidiMsg::Pitch { ch: 1, val: 16380 }.encode(), &mut r, t0);
+        e.osc_in("/Page1/Fader201", &[OscType::Int(127)], &mut r, t0);
+        let t1 = t0 + Duration::from_millis(100);
+        e.midi_in(0, &MidiMsg::Note { ch: 1, note: 104, vel: 0 }.encode(), &mut r, t1);
+        e.tick(&mut r, t1 + Duration::from_secs(1));
+        assert!(r.midi.is_empty(), "motor was moved: {:?}", r.midi);
     }
 
     #[test]

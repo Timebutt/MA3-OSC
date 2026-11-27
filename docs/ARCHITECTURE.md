@@ -188,6 +188,16 @@ You can also pass `--config <file>`.
     "X-Touch" will not grab the Compact or the Extender.
   - Check the real port names with `--list-ports`.
   - If the input and output ports have different names, use `"input"` and `"output"`.
+  - The full X-Touch shows up as two ports: `X-Touch INT` (the surface itself) and
+    `X-Touch EXT` (its 5-pin MIDI IN/OUT sockets, which work as a USB MIDI interface).
+    To run an X-Touch Compact over MIDI cables through the X-Touch (Compact MIDI OUT →
+    X-Touch MIDI IN, and X-Touch MIDI OUT → Compact MIDI IN for LEDs and motor faders),
+    match the X-Touch on `"X-Touch INT"` and the Compact on `"X-Touch EXT"`.
+  - **match** (and **input** / **output**) can also be a list, tried in order:
+    `"match": ["X-Touch Compact", "X-Touch EXT"]` uses the Compact's own USB port when it is
+    plugged in, and the X-Touch's MIDI sockets otherwise. When a more preferred port appears
+    while a fallback is in use, MA3-OSC switches to it. Note that `X-Touch EXT` exists whenever
+    the X-Touch is on USB, so the fallback shows as connected even with no MIDI cable in it.
 - A device listed in the config but not plugged in is fine. It connects as soon as it
   appears, and again after an unplug or power cycle, with the complete state
   (faders, LEDs, scribble strips) restored.

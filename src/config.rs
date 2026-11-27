@@ -63,14 +63,49 @@ impl Default for MaConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceConfig {
     pub name: String,
-    /// MIDI port name to look for (exact match preferred, else substring; case-insensitive).
+    /// MIDI port name(s) to look for (exact match preferred, else substring;
+    /// case-insensitive). A list is tried in order: the first one present wins.
     #[serde(rename = "match")]
-    pub port_match: String,
-    /// Override the match string for the input / output port only.
-    pub input: Option<String>,
-    pub output: Option<String>,
+    pub port_match: Patterns,
+    /// Override the match string(s) for the input / output port only.
+    pub input: Option<Patterns>,
+    pub output: Option<Patterns>,
     /// Mapping JSON, relative to the config file.
     pub mapping: PathBuf,
+}
+
+/// One port-name pattern, or a list of them in order of preference.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Patterns(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for Patterns {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+        match OneOrMany::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("expected a port name or a list of port names"))?
+        {
+            OneOrMany::One(s) => Ok(Patterns(vec![s])),
+            OneOrMany::Many(v) => Ok(Patterns(v)),
+        }
+    }
+}
+
+impl Patterns {
+    fn has_empty(&self) -> bool {
+        self.0.is_empty() || self.0.iter().any(|p| p.trim().is_empty())
+    }
+}
+
+impl std::fmt::Display for Patterns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let quoted: Vec<String> = self.0.iter().map(|p| format!("\"{p}\"")).collect();
+        f.write_str(&quoted.join(" or "))
+    }
 }
 
 fn default_refresh() -> u64 {
@@ -114,8 +149,13 @@ impl AppConfig {
             if !names.insert(d.name.to_lowercase()) {
                 bail!("{}: duplicate device name '{}'", path.display(), d.name);
             }
-            if d.port_match.trim().is_empty() {
+            if d.port_match.has_empty() {
                 bail!("{}: device '{}' has an empty \"match\"", path.display(), d.name);
+            }
+            for (key, p) in [("input", &d.input), ("output", &d.output)] {
+                if p.as_ref().is_some_and(Patterns::has_empty) {
+                    bail!("{}: device '{}' has an empty \"{key}\"", path.display(), d.name);
+                }
             }
             if d.mapping.is_relative() {
                 d.mapping = base.join(&d.mapping);
@@ -131,11 +171,11 @@ impl AppConfig {
 }
 
 impl DeviceConfig {
-    pub fn input_match(&self) -> &str {
-        self.input.as_deref().unwrap_or(&self.port_match)
+    pub fn input_match(&self) -> &Patterns {
+        self.input.as_ref().unwrap_or(&self.port_match)
     }
-    pub fn output_match(&self) -> &str {
-        self.output.as_deref().unwrap_or(&self.port_match)
+    pub fn output_match(&self) -> &Patterns {
+        self.output.as_ref().unwrap_or(&self.port_match)
     }
 }
 
@@ -151,6 +191,20 @@ mod tests {
         for d in &cfg.devices {
             crate::mapping::load_file(&d.mapping).unwrap();
         }
+    }
+
+    #[test]
+    fn match_takes_a_name_or_a_list() {
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"devices":[
+                {"name":"a","match":"X-Touch INT","mapping":"m.json"},
+                {"name":"b","match":["X-Touch Compact","X-Touch EXT"],"output":"Out","mapping":"m.json"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.devices[0].input_match().0, ["X-Touch INT"]);
+        assert_eq!(cfg.devices[1].input_match().0, ["X-Touch Compact", "X-Touch EXT"]);
+        assert_eq!(cfg.devices[1].output_match().0, ["Out"]);
+        assert!(serde_json::from_str::<AppConfig>(r#"{"devices":[{"name":"a","match":5,"mapping":"m"}]}"#).is_err());
     }
 
     #[test]

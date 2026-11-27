@@ -9,12 +9,12 @@
     "devices": [
         {
             "name": "xtouch",
-            "match": "X-Touch",
+            "match": "X-Touch INT",
             "mapping": "mappings/xTouch1.json"
         },
         {
             "name": "compact",
-            "match": "X-Touch Compact",
+            "match": ["X-Touch Compact", "X-Touch EXT"],
             "mapping": "mappings/xTouchCompact1.json"
         }
     ],

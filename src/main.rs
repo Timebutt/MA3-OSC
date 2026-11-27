@@ -207,7 +207,7 @@ fn real_main() -> Result<()> {
         println!("  grandMA3: send to {}:{}, listen on {}", cfg.ma.host, cfg.ma.port, cfg.ma.listen_port);
         for ((name, map), d) in devices.iter().zip(&cfg.devices) {
             println!(
-                "  {name}: port \"{}\" / \"{}\", {} ({} faders, {} buttons, {} encoders, {} strips)",
+                "  {name}: port {} / {}, {} ({} faders, {} buttons, {} encoders, {} strips)",
                 d.input_match(),
                 d.output_match(),
                 match (map.mc_mode, map.extender) {
@@ -384,7 +384,7 @@ fn run(
     let specs = cfg
         .devices
         .iter()
-        .map(|d| midi_io::PortSpec { name: d.name.clone(), input: d.input_match().into(), output: d.output_match().into() })
+        .map(|d| midi_io::PortSpec { name: d.name.clone(), input: d.input_match().0.clone(), output: d.output_match().0.clone() })
         .collect();
     let mut midi = midi_io::MidiIo::new(specs, tx)?;
     info!("OSC: sending to {}:{}, listening on UDP {}", cfg.ma.host, cfg.ma.port, cfg.ma.listen_port);
